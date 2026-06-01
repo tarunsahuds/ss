@@ -1,0 +1,88 @@
+# Render.com Blueprint for the Chennai Metro 9-Agent Triage system.
+#
+# How to use:
+#   1. Push this repository to GitHub (or GitLab / Bitbucket).
+#   2. In the Render dashboard, choose "New +" -> "Blueprint" and connect
+#      this repo. Render will read this file and create all three resources.
+#   3. After the first deploy, open the cmrl-backend service in the dashboard
+#      and set the 4 Azure secrets that are marked `sync: false` below.
+#   4. Trigger a manual redeploy of cmrl-backend so it picks them up.
+#
+# Tier sizing:
+#   - Both web services and the Postgres DB use the free plan.
+#   - Render's free Postgres expires after 90 days — upgrade to Starter
+#     ($7/month) for a permanent DB, or switch DATABASE_URL to your own
+#     managed Postgres.
+
+databases:
+  - name: cmrl-db
+    plan: free
+    databaseName: cmrl
+    user: cmrl
+    # Postgres 16 is Render's current default; pin explicitly so a future
+    # default change doesn't surprise us.
+    postgresMajorVersion: "16"
+
+services:
+  # ---- Backend: FastAPI + SQLAlchemy + 9-agent pipeline ----
+  - type: web
+    name: cmrl-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.6
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cmrl-db
+          property: connectionString
+      - key: ALLOWED_ORIGINS
+        # Auto-populated to the frontend's URL (no manual edit needed).
+        fromService:
+          type: web
+          name: cmrl-frontend
+          property: hostport
+      # ---- Azure OpenAI ----
+      # Set these four in the Render dashboard after the first deploy.
+      - key: AZURE_OPENAI_API_KEY
+        sync: false
+      - key: AZURE_OPENAI_ENDPOINT
+        sync: false
+      - key: AZURE_OPENAI_DEPLOYMENT
+        sync: false
+      - key: AZURE_OPENAI_EMBED_DEPLOYMENT
+        value: text-embedding-3-small
+      - key: AZURE_OPENAI_API_VERSION
+        value: 2024-12-01-preview
+
+  # ---- Frontend: React + Vite static bundle ----
+  - type: web
+    name: cmrl-frontend
+    runtime: static
+    plan: free
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    autoDeploy: true
+    pullRequestPreviewsEnabled: false
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: VITE_API_BASE_URL
+        # Render exposes the backend's public hostname here; the frontend
+        # api.ts adds the https:// scheme automatically.
+        fromService:
+          type: web
+          name: cmrl-backend
+          property: host
+    routes:
+      # SPA: every unknown path falls back to index.html so client-side
+      # navigation works.
+      - type: rewrite
+        source: /*
+        destination: /index.html
